@@ -44,6 +44,111 @@ TILE_CHOICES: Dict[str, Tuple[str, Optional[str]]] = {
 }
 
 
+#: Library that draws the map, its markers and the legend onto a PNG. It is
+#: loaded on the first click only: streamlit-folium drops ``<script src>`` tags
+#: from the map header, so it cannot be linked the usual folium way.
+HTML2CANVAS_JS = "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"
+
+
+def save_png_control(filename: str = "qp_map"):
+    """A Leaflet button (camera icon) that downloads the map as a PNG.
+
+    The picture is what is on screen: basemap tiles, markers, drawn regions,
+    legend, scale bar and attribution; the map's own buttons are left out.
+    ``filename`` gets the date and time and ``.png`` appended.
+    """
+    from branca.element import MacroElement
+    from jinja2 import Template
+
+    class _SavePng(MacroElement):
+        _name = "SavePng"
+        _template = Template(
+            """
+            {% macro script(this, kwargs) %}
+            (function (map) {
+                var LIB = {{ this.lib|tojson }};
+                var BASE = {{ this.filename|tojson }};
+                function loadLib() {
+                    if (window.html2canvas) { return Promise.resolve(window.html2canvas); }
+                    return new Promise(function (resolve, reject) {
+                        var s = document.createElement("script");
+                        s.src = LIB;
+                        s.onload = function () { resolve(window.html2canvas); };
+                        s.onerror = function () { reject(new Error("could not load " + LIB)); };
+                        document.head.appendChild(s);
+                    });
+                }
+                function stamp() {
+                    var d = new Date(), p = function (n) { return String(n).padStart(2, "0"); };
+                    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "_" +
+                        p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+                }
+                var Ctl = L.Control.extend({
+                    options: { position: "topleft" },
+                    onAdd: function () {
+                        var box = L.DomUtil.create("div", "leaflet-bar leaflet-control qp-save-png");
+                        var a = L.DomUtil.create("a", "", box);
+                        a.href = "#";
+                        a.title = "Save the map as a PNG";
+                        a.setAttribute("role", "button");
+                        a.setAttribute("aria-label", "Save the map as a PNG");
+                        a.innerHTML = "&#128247;";
+                        a.style.fontSize = "15px";
+                        L.DomEvent.disableClickPropagation(box);
+                        L.DomEvent.on(a, "click", function (e) {
+                            L.DomEvent.preventDefault(e);
+                            if (a.dataset.busy) { return; }
+                            a.dataset.busy = "1";
+                            a.innerHTML = "&#8987;";
+                            loadLib().then(function (html2canvas) {
+                                // the map's own buttons stay out of the picture
+                                var skip = function (node) {
+                                    var c = node.classList;
+                                    return !!(c && (c.contains("leaflet-control-zoom") ||
+                                        c.contains("leaflet-draw") || c.contains("qp-save-png")));
+                                };
+                                // tiles are fetched again with CORS so the canvas stays
+                                // exportable; one that cannot be is left blank
+                                return html2canvas(document.body, {
+                                    useCORS: true, scale: 2, backgroundColor: "#ffffff",
+                                    logging: false, ignoreElements: skip,
+                                    width: document.body.clientWidth,
+                                    height: document.body.clientHeight
+                                });
+                            }).then(function (canvas) {
+                                return canvas.toDataURL("image/png");
+}).then(function (url) {
+                                var link = document.createElement("a");
+                                link.download = BASE + "_" + stamp() + ".png";
+                                link.href = url;
+                                document.body.appendChild(link);
+                                link.click();
+                                link.remove();
+                            }).catch(function (err) {
+                                console.error("Saving the map failed", err);
+                                alert("Saving the map failed: " + (err && err.message ? err.message : err));
+                            }).finally(function () {
+                                delete a.dataset.busy;
+                                a.innerHTML = "&#128247;";
+                            });
+                        });
+                        return box;
+                    }
+                });
+                new Ctl().addTo(map);
+            })({{ this._parent.get_name() }});
+            {% endmacro %}
+            """
+        )
+
+        def __init__(self):
+            super().__init__()
+            self.lib = HTML2CANVAS_JS
+            self.filename = filename
+
+    return _SavePng()
+
+
 def carto_api_key(secrets=None) -> Optional[str]:
     """The CARTO key from the environment, else from ``secrets`` (``st.secrets``)."""
     key = os.environ.get(CARTO_KEY_NAME, "").strip()
@@ -156,6 +261,9 @@ def build_map(
         tiles=tile_value,
         attr=attribution,
         control_scale=True,
+        # markers on a canvas, not SVG: the "save as PNG" button copies a canvas
+        # exactly, while html2canvas misplaces Leaflet's shifted SVG layer
+        prefer_canvas=True,
     )
     Draw(
         export=False,
@@ -172,6 +280,7 @@ def build_map(
         # "Clear region" button beside it
         edit_options={"edit": False, "remove": False},
     ).add_to(fmap)
+    save_png_control().add_to(fmap)
 
     if geo.empty or metric not in geo.columns:
         return fmap, [], []

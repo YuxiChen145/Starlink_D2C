@@ -135,3 +135,10 @@ def test_the_draw_toolbar_only_adds_shapes(frame):
     html = mapview.build_map(frame, "rsrp", "RSRP", max_points=5)[0].get_root().render()
     compact = html.replace(" ", "").replace("\n", "")
     assert '"edit":false' in compact and '"remove":false' in compact
+
+
+def test_build_map_has_save_png_button(frame):
+    fmap, _, _ = mapview.build_map(frame, "rsrp", "RSRP (dBm)", max_points=50)
+    html = fmap.get_root().render()
+    assert "qp-save-png" in html
+    assert mapview.HTML2CANVAS_JS in html
